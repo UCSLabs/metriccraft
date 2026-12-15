@@ -589,6 +589,56 @@ fn push_visual_rtl_line(line: &str, out: &mut String) {
     }
 }
 
+fn line_base_is_rtl(line: &str) -> bool {
+    line.chars()
+        .find(|c| is_rtl_script(*c) || c.is_alphabetic())
+        .is_some_and(is_rtl_script)
+}
+
+/// Reorders only contiguous RTL runs inside an LTR-base line so English messages carrying Hebrew
+/// names (e.g. `Failed to open קובץ.csv`) keep left-to-right English word order while multi-word
+/// Hebrew runs still read right-to-left.
+fn push_visual_ltr_line(line: &str, out: &mut String) {
+    let atoms = mask_atoms(line);
+    let is_rtl_atom = |s: &str| s.chars().any(is_rtl_script);
+    let mut i = 0usize;
+    while let Some(atom) = atoms.get(i) {
+        if !is_rtl_atom(atom) {
+            out.push_str(atom);
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        let mut j = i + 1;
+        while let Some(next) = atoms.get(j) {
+            if is_rtl_atom(next) {
+                end = j;
+                j += 1;
+            } else if next.chars().all(char::is_whitespace) {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if let Some(run) = atoms.get(i..=end) {
+            for tok in run.iter().rev() {
+                out.push_str(tok);
+            }
+        }
+        i = end + 1;
+    }
+}
+
+fn push_visual_auto_line(line: &str, out: &mut String) {
+    if !line.chars().any(is_rtl_script) {
+        out.push_str(line);
+    } else if line_base_is_rtl(line) {
+        push_visual_rtl_line(line, out);
+    } else {
+        push_visual_ltr_line(line, out);
+    }
+}
+
 /// Converts a logical RTL string to visual left-to-right display order for egui 0.36. Lines with
 /// no RTL script characters are left untouched.
 pub fn visual_rtl(logical: &str) -> String {
@@ -613,6 +663,61 @@ pub fn visual_rtl(logical: &str) -> String {
         }
     }
     out
+}
+
+/// Converts arbitrary data/toast text to visual display order for egui 0.36 using each line's
+/// first strong character as its base direction.
+pub fn visual_auto(logical: &str) -> String {
+    if !logical.chars().any(is_rtl_script) {
+        return logical.to_string();
+    }
+    let mut out = String::with_capacity(logical.len());
+    for (idx, raw_line) in logical.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let (line, cr) = raw_line
+            .strip_suffix('\r')
+            .map_or((raw_line, false), |l| (l, true));
+        push_visual_auto_line(line, &mut out);
+        if cr {
+            out.push('\r');
+        }
+    }
+    out
+}
+
+fn split_wide_token<'a>(
+    paragraph: &'a str,
+    start: usize,
+    end: usize,
+    max_w: f32,
+    measure: &impl Fn(usize, usize) -> f32,
+    rows: &mut Vec<&'a str>,
+) {
+    let Some(slice) = paragraph.get(start..end) else {
+        return;
+    };
+    let char_ends: Vec<usize> = slice
+        .char_indices()
+        .map(|(i, c)| start + i + c.len_utf8())
+        .collect();
+    let mut pos = start;
+    let mut end_idx = 0usize;
+    while pos < end {
+        let remaining = char_ends.get(end_idx..).unwrap_or(&[]);
+        if remaining.is_empty() {
+            break;
+        }
+        let fit = remaining.partition_point(|&e| measure(pos, e) <= max_w);
+        let take = fit.max(1);
+        let split_end = remaining.get(take - 1).copied().unwrap_or(end);
+        if let Some(chunk) = paragraph.get(pos..split_end) {
+            rows.push(chunk);
+        }
+        pos = split_end;
+        end_idx += take;
+    }
 }
 
 fn wrap_paragraph_logical<'a>(
@@ -642,9 +747,13 @@ fn wrap_paragraph_logical<'a>(
     if in_word {
         spans.push((word_start, paragraph.len()));
     }
-    let Some(first) = spans.first().copied() else {
+    if spans.is_empty() {
         return vec![paragraph];
-    };
+    }
+    // Preserve any trailing whitespace on the final word span so rows measure and keep it.
+    if let Some(last) = spans.last_mut() {
+        last.1 = paragraph.len();
+    }
     let measure = |start: usize, end: usize| -> f32 {
         let Some(candidate) = paragraph.get(start..end) else {
             return f32::INFINITY;
@@ -655,7 +764,7 @@ fn wrap_paragraph_logical<'a>(
                 .width()
         })
     };
-    let last_end = spans.last().map_or(first.1, |s| s.1);
+    let last_end = paragraph.len();
     let mut rows = Vec::new();
     let mut idx = 0usize;
     while let Some(&(line_start, fallback_end)) = spans.get(idx) {
@@ -664,6 +773,18 @@ fn wrap_paragraph_logical<'a>(
                 rows.push(row);
             }
             break;
+        }
+        if measure(line_start, fallback_end) > max_w {
+            split_wide_token(
+                paragraph,
+                line_start,
+                fallback_end,
+                max_w,
+                &measure,
+                &mut rows,
+            );
+            idx += 1;
+            continue;
         }
         let tail = spans.get(idx + 1..).unwrap_or(&[]);
         let fit = tail.partition_point(|&(_, end)| measure(line_start, end) <= max_w);
@@ -677,11 +798,10 @@ fn wrap_paragraph_logical<'a>(
     rows
 }
 
-/// Breaks `logical` text at `max_width` first using original logical substrings, then applies
-/// visual RTL reordering per row containing RTL characters.
-pub fn wrapped_visual_lines(
+fn wrapped_visual_lines_impl(
     ctx: &egui::Context,
     rtl: bool,
+    auto_base: bool,
     logical: &str,
     font_id: egui::FontId,
     max_width: f32,
@@ -697,7 +817,9 @@ pub fn wrapped_visual_lines(
                 out.push('\n');
             }
             first_row = false;
-            if row_logical.chars().any(is_rtl_script) {
+            if auto_base {
+                push_visual_auto_line(row_logical, &mut out);
+            } else if row_logical.chars().any(is_rtl_script) {
                 push_visual_rtl_line(row_logical, &mut out);
             } else {
                 out.push_str(row_logical);
@@ -707,20 +829,43 @@ pub fn wrapped_visual_lines(
     out
 }
 
-/// Renders a **logical-order** wrapping label, breaking lines at `ui.available_width()` before
-/// applying visual RTL reordering per line when `rtl` is true.
-pub fn wrapped_label_for(
+/// Breaks `logical` text at `max_width` first using original logical substrings, then applies
+/// visual RTL reordering per row containing RTL characters.
+pub fn wrapped_visual_lines(
+    ctx: &egui::Context,
+    rtl: bool,
+    logical: &str,
+    font_id: egui::FontId,
+    max_width: f32,
+) -> String {
+    wrapped_visual_lines_impl(ctx, rtl, false, logical, font_id, max_width)
+}
+
+/// Breaks arbitrary data/toast `logical` text at `max_width`, then applies per-row visual
+/// reordering using each row's first strong character as its base direction.
+pub fn wrapped_visual_data_lines(
+    ctx: &egui::Context,
+    logical: &str,
+    font_id: egui::FontId,
+    max_width: f32,
+) -> String {
+    wrapped_visual_lines_impl(ctx, true, true, logical, font_id, max_width)
+}
+
+fn wrapped_label_impl(
     ui: &mut egui::Ui,
     rtl: bool,
+    auto_base: bool,
     logical: &str,
     style: impl FnOnce(egui::RichText) -> egui::RichText,
 ) -> egui::Response {
     let font_id = egui::TextStyle::Body.resolve(ui.style());
     let needs_rtl_wrap = rtl && logical.chars().any(is_rtl_script);
     let shown = if needs_rtl_wrap {
-        wrapped_visual_lines(
+        wrapped_visual_lines_impl(
             ui.ctx(),
             true,
+            auto_base,
             logical,
             font_id.clone(),
             ui.available_width(),
@@ -737,31 +882,41 @@ pub fn wrapped_label_for(
     crate::icons::a11y_label(response, egui::WidgetType::Label, logical)
 }
 
+/// Renders a **logical-order** wrapping label, breaking lines at `ui.available_width()` before
+/// applying visual RTL reordering per line when `rtl` is true.
+pub fn wrapped_label_for(
+    ui: &mut egui::Ui,
+    rtl: bool,
+    logical: &str,
+    style: impl FnOnce(egui::RichText) -> egui::RichText,
+) -> egui::Response {
+    wrapped_label_impl(ui, rtl, false, logical, style)
+}
+
 /// Renders a **logical-order** wrapping label in the active interface language.
 pub fn wrapped_label(
     ui: &mut egui::Ui,
     logical: &str,
     style: impl FnOnce(egui::RichText) -> egui::RichText,
 ) -> egui::Response {
-    wrapped_label_for(ui, is_rtl(), logical, style)
+    wrapped_label_impl(ui, is_rtl(), false, logical, style)
 }
 
-/// Renders a **logical-order** wrapping label for user data (query, column, filter values),
-/// applying visual RTL reordering whenever `logical` contains RTL script characters even if the
-/// interface language is English.
+/// Renders a **logical-order** wrapping label for user data or engine messages (query, column,
+/// filter values, toasts, cell errors), detecting each row's base direction from its first strong
+/// character so English messages mentioning a Hebrew name keep left-to-right word order.
 pub fn wrapped_data_label(
     ui: &mut egui::Ui,
     logical: &str,
     style: impl FnOnce(egui::RichText) -> egui::RichText,
 ) -> egui::Response {
-    wrapped_label_for(ui, true, logical, style)
+    wrapped_label_impl(ui, true, true, logical, style)
 }
 
-/// Renders a **logical-order** wrapping selectable label, breaking lines at the button's
-/// available text width before applying visual RTL reordering per line when `rtl` is true.
-pub fn wrapped_selectable_label_for(
+fn wrapped_selectable_label_impl(
     ui: &mut egui::Ui,
     rtl: bool,
+    auto_base: bool,
     selected: bool,
     logical: &str,
     italics: bool,
@@ -770,7 +925,14 @@ pub fn wrapped_selectable_label_for(
     let needs_rtl_wrap = rtl && logical.chars().any(is_rtl_script);
     let text_width = (ui.available_width() - 2.0 * ui.spacing().button_padding.x).max(1.0);
     let shown = if needs_rtl_wrap {
-        wrapped_visual_lines(ui.ctx(), true, logical, font_id.clone(), text_width)
+        wrapped_visual_lines_impl(
+            ui.ctx(),
+            true,
+            auto_base,
+            logical,
+            font_id.clone(),
+            text_width,
+        )
     } else {
         logical.to_owned()
     };
@@ -791,15 +953,27 @@ pub fn wrapped_selectable_label_for(
     )
 }
 
+/// Renders a **logical-order** wrapping selectable label, breaking lines at the button's
+/// available text width before applying visual RTL reordering per line when `rtl` is true.
+pub fn wrapped_selectable_label_for(
+    ui: &mut egui::Ui,
+    rtl: bool,
+    selected: bool,
+    logical: &str,
+    italics: bool,
+) -> egui::Response {
+    wrapped_selectable_label_impl(ui, rtl, false, selected, logical, italics)
+}
+
 /// Renders a **logical-order** wrapping selectable label for user data (queries, columns,
-/// measures), applying visual RTL reordering whenever `logical` contains RTL script characters.
+/// measures), using each row's first strong character as its base direction.
 pub fn wrapped_selectable_label(
     ui: &mut egui::Ui,
     selected: bool,
     logical: &str,
     italics: bool,
 ) -> egui::Response {
-    wrapped_selectable_label_for(ui, true, selected, logical, italics)
+    wrapped_selectable_label_impl(ui, true, true, selected, logical, italics)
 }
 
 /// Renders a single-line [`Str`] label visually reordered for egui 0.36 while preserving
@@ -812,6 +986,22 @@ pub fn str_label(
     crate::icons::a11y_label(
         ui.label(style(egui::RichText::new(s.show()))),
         egui::WidgetType::Label,
+        s.text(),
+    )
+}
+
+/// Renders a [`Str`] button visually reordered for egui 0.36 while preserving logical-order text
+/// on its AccessKit label.
+pub fn str_button(ui: &mut egui::Ui, s: Str) -> egui::Response {
+    crate::icons::a11y_label(ui.button(s.show()), egui::WidgetType::Button, s.text())
+}
+
+/// Renders a small [`Str`] button visually reordered for egui 0.36 while preserving logical-order
+/// text on its AccessKit label.
+pub fn str_small_button(ui: &mut egui::Ui, s: Str) -> egui::Response {
+    crate::icons::a11y_label(
+        ui.small_button(s.show()),
+        egui::WidgetType::Button,
         s.text(),
     )
 }
@@ -996,6 +1186,44 @@ mod tests {
         })
         .textures_delta
         .clear();
+        assert_eq!(
+            visual_auto("Failed to open קובץ.csv"),
+            "Failed to open קובץ.csv"
+        );
+        assert_eq!(
+            visual_auto("Failed to open דוח מכירות.csv"),
+            "Failed to open מכירות דוח.csv"
+        );
+        assert_eq!(visual_auto("מכירות 2026"), "2026 מכירות");
+        assert_eq!(
+            wrapped_visual_data_lines(
+                &ctx,
+                "Failed to open קובץ.csv",
+                egui::FontId::proportional(13.0),
+                400.0,
+            ),
+            "Failed to open קובץ.csv"
+        );
+        assert_eq!(
+            wrap_paragraph_logical(&ctx, "שלום   ", &egui::FontId::proportional(13.0), 400.0,),
+            vec!["שלום   "]
+        );
+        let wide_rows = wrap_paragraph_logical(
+            &ctx,
+            "אבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטי",
+            &egui::FontId::proportional(13.0),
+            60.0,
+        );
+        assert!(
+            wide_rows.len() > 1,
+            "expected wide unspaced token to break across rows: {wide_rows:?}"
+        );
+        assert_eq!(wide_rows.concat(), "אבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטי");
+        assert_ne!(
+            Str::Discard.text_for(Lang::Hebrew),
+            Str::Cancel.text_for(Lang::Hebrew),
+            "destructive Discard must remain distinct from Cancel in Hebrew"
+        );
         assert!(
             selectable_rect.height() >= 24.0,
             "expected multi-line wrapped selectable label: {selectable_rect:?}"

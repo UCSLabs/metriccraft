@@ -821,13 +821,7 @@ impl Shell {
                                 &Str::RowsRead.fill_logical(&[&query, &n]),
                             );
                         }
-                        if icons::a11y_label(
-                            ui.button(Str::Cancel.show()),
-                            egui::WidgetType::Button,
-                            Str::Cancel.text(),
-                        )
-                        .clicked()
-                        {
+                        if i18n::str_button(ui, Str::Cancel).clicked() {
                             self.engine.cancel_load();
                         }
                         ui.ctx()
@@ -1014,12 +1008,7 @@ impl Shell {
                 egui::Panel::top("pq-close").show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close |= icons::a11y_label(
-                                ui.button(Str::Close.show()),
-                                egui::WidgetType::Button,
-                                Str::Close.text(),
-                            )
-                            .clicked();
+                            close |= i18n::str_button(ui, Str::Close).clicked();
                         });
                     });
                 });
@@ -1166,32 +1155,13 @@ impl Shell {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(Str::RecoveryFound.fill(&[&what]));
-                    if usable
-                        && icons::a11y_label(
-                            ui.button(Str::Recover.show()),
-                            egui::WidgetType::Button,
-                            Str::Recover.text(),
-                        )
-                        .clicked()
-                    {
+                    if usable && i18n::str_button(ui, Str::Recover).clicked() {
                         chosen = Some("file.recover");
                     }
-                    if icons::a11y_label(
-                        ui.button(Str::Discard.show()),
-                        egui::WidgetType::Button,
-                        Str::Discard.text(),
-                    )
-                    .clicked()
-                    {
+                    if i18n::str_button(ui, Str::Discard).clicked() {
                         chosen = Some("file.discardRecovery");
                     }
-                    if icons::a11y_label(
-                        ui.button(Str::Dismiss.show()),
-                        egui::WidgetType::Button,
-                        Str::Dismiss.text(),
-                    )
-                    .clicked()
-                    {
+                    if i18n::str_button(ui, Str::Dismiss).clicked() {
                         chosen = Some("");
                     }
                 });
@@ -1217,13 +1187,7 @@ impl Shell {
                         ui.set_max_width(360.0);
                         let color = if toast.error { t.danger } else { t.warning };
                         i18n::wrapped_data_label(ui, &toast.text, |r| r.color(color));
-                        if icons::a11y_label(
-                            ui.small_button(Str::Dismiss.show()),
-                            egui::WidgetType::Button,
-                            Str::Dismiss.text(),
-                        )
-                        .clicked()
-                        {
+                        if i18n::str_small_button(ui, Str::Dismiss).clicked() {
                             dismissed = Some(i);
                         }
                     });
@@ -1250,13 +1214,7 @@ impl Shell {
         let modal = egui::Modal::new(egui::Id::new("close")).show(ui.ctx(), |ui| {
             i18n::wrapped_label(ui, &Str::SaveFirst.fill_logical(&[&name]), |r| r);
             ui.horizontal(|ui| {
-                if icons::a11y_label(
-                    ui.button(Str::Save.show()),
-                    egui::WidgetType::Button,
-                    Str::Save.text(),
-                )
-                .clicked()
-                {
+                if i18n::str_button(ui, Str::Save).clicked() {
                     if has_location {
                         self.closing = Closing::Saving;
                         self.engine.run("file.save", json!({}));
@@ -1267,22 +1225,10 @@ impl Shell {
                         }
                     }
                 }
-                if icons::a11y_label(
-                    ui.button(Str::DontSave.show()),
-                    egui::WidgetType::Button,
-                    Str::DontSave.text(),
-                )
-                .clicked()
-                {
+                if i18n::str_button(ui, Str::DontSave).clicked() {
                     self.quit_requested = true;
                 }
-                if icons::a11y_label(
-                    ui.button(Str::Cancel.show()),
-                    egui::WidgetType::Button,
-                    Str::Cancel.text(),
-                )
-                .clicked()
-                {
+                if i18n::str_button(ui, Str::Cancel).clicked() {
                     self.closing = Closing::No;
                 }
             });
@@ -1516,6 +1462,15 @@ fn read_valid_font(path: &std::path::Path) -> Option<Arc<egui::FontData>> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_hebrew_fallback_font_from_candidates(
+    candidates: &[(&'static str, &str)],
+) -> Option<(&'static str, Arc<egui::FontData>)> {
+    candidates.iter().find_map(|&(name, path)| {
+        read_valid_font(std::path::Path::new(path)).map(|data| (name, data))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn load_hebrew_fallback_font(
     candidates: &[(&'static str, &str)],
 ) -> Option<(&'static str, Arc<egui::FontData>)> {
@@ -1535,9 +1490,7 @@ fn load_hebrew_fallback_font(
             }
         }
     }
-    candidates.iter().find_map(|&(name, path)| {
-        read_valid_font(std::path::Path::new(path)).map(|data| (name, data))
-    })
+    load_hebrew_fallback_font_from_candidates(candidates)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1851,37 +1804,35 @@ mod tests {
         let missing = "/nonexistent/path/metriccraft-missing.ttf";
         let bogus_str = bogus.to_string_lossy().into_owned();
         let latin_str = latin.to_string_lossy().into_owned();
-        if let Some((_, host_hebrew)) = hebrew_fallback_font() {
-            assert!(is_valid_font_bytes(host_hebrew.font.as_ref()));
-            let valid = dir.0.join("valid.ttf");
-            let second = dir.0.join("second.ttf");
-            std::fs::write(&valid, host_hebrew.font.as_ref()).expect("write valid font");
-            std::fs::write(&second, host_hebrew.font.as_ref()).expect("write second font");
-            let valid_str = valid.to_string_lossy().into_owned();
-            let second_str = second.to_string_lossy().into_owned();
-            let loaded = load_hebrew_fallback_font(&[
-                ("Missing", missing),
-                ("Bogus", &bogus_str),
-                ("LatinOnly", &latin_str),
-                ("Valid", &valid_str),
-                ("Second", &second_str),
-            ]);
-            assert_eq!(
-                loaded.as_ref().map(|(name, _)| *name),
-                Some("Valid"),
-                "missing, truncated, and glyphless candidates must be skipped and only the first valid Hebrew candidate kept"
-            );
-        } else {
-            let loaded = load_hebrew_fallback_font(&[
-                ("Missing", missing),
-                ("Bogus", &bogus_str),
-                ("LatinOnly", &latin_str),
-            ]);
-            assert!(
-                loaded.is_none(),
-                "missing, truncated, and glyphless candidates must all be rejected"
-            );
-        }
+        let none_loaded = load_hebrew_fallback_font_from_candidates(&[
+            ("Missing", missing),
+            ("Bogus", &bogus_str),
+            ("LatinOnly", &latin_str),
+        ]);
+        assert!(
+            none_loaded.is_none(),
+            "missing, truncated, and glyphless candidates must all be rejected"
+        );
+
+        let full_hebrew = build_minimal_ttf("אבגדהוזחטיךכלםמןנסעףפץצקרשת");
+        let valid = dir.0.join("valid.ttf");
+        let second = dir.0.join("second.ttf");
+        std::fs::write(&valid, &full_hebrew).expect("write valid font");
+        std::fs::write(&second, &full_hebrew).expect("write second font");
+        let valid_str = valid.to_string_lossy().into_owned();
+        let second_str = second.to_string_lossy().into_owned();
+        let loaded = load_hebrew_fallback_font_from_candidates(&[
+            ("Missing", missing),
+            ("Bogus", &bogus_str),
+            ("LatinOnly", &latin_str),
+            ("Valid", &valid_str),
+            ("Second", &second_str),
+        ]);
+        assert_eq!(
+            loaded.as_ref().map(|(name, _)| *name),
+            Some("Valid"),
+            "missing, truncated, and glyphless candidates must be skipped and only the first valid Hebrew candidate kept"
+        );
     }
 
     #[test]

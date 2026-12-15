@@ -206,12 +206,14 @@ impl Grid {
                         egui::WidgetType::Label,
                         &message,
                     );
-                    er.on_hover_text(crate::i18n::visual_rtl(&message));
+                    er.on_hover_ui(|ui| {
+                        crate::i18n::wrapped_data_label(ui, &message, |r| r);
+                    });
                 } else if matches!(v, Value::Text(_) | Value::Boolean(_)) {
                     cell.text(
                         rect.left_center() + Vec2::new(PAD, 0.0),
                         Align2::LEFT_CENTER,
-                        crate::i18n::visual_rtl(&s),
+                        crate::i18n::visual_auto(&s),
                         font.clone(),
                         t.text,
                     );

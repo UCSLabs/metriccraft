@@ -103,15 +103,17 @@ impl Palette {
                 .show(ui, |ui| {
                     for (i, c) in found.iter().enumerate() {
                         let mut text = crate::i18n::command_display(c);
+                        let mut a11y = crate::i18n::command_label(c).to_owned();
                         if let Some(key) = c.shortcut {
                             text = format!("{text}    {key}");
+                            a11y = format!("{a11y}    {key}");
                         }
                         let selected = i == self.selected;
                         let r = crate::icons::a11y_label_selected(
                             ui.selectable_label(selected, text),
                             egui::WidgetType::SelectableLabel,
                             selected,
-                            crate::i18n::command_label(c),
+                            &a11y,
                         );
                         let r = if c.ribbon.is_empty() {
                             r
@@ -305,13 +307,7 @@ impl Form {
                 {
                     action = Some(Action::Run(command, v));
                 }
-                if crate::icons::a11y_label(
-                    ui.button(Str::Cancel.show()),
-                    egui::WidgetType::Button,
-                    Str::Cancel.text(),
-                )
-                .clicked()
-                {
+                if crate::i18n::str_button(ui, Str::Cancel).clicked() {
                     action = Some(Action::Close);
                 }
             });
