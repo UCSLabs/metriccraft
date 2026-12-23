@@ -48,8 +48,8 @@ DAX measures, calculated columns, DAX queries and M are text from a file or a pe
 
 - Dependencies come from crates.io only and are checked by cargo-deny on every change:
   RustSec advisories, permissive licences only, no other sources (`deny.toml`).
-- Every third-party GitHub Action is pinned to a commit SHA; Dependabot proposes updates after a
-  week's cooldown; zizmor checks the workflows; OpenSSF Scorecard reports on the repository.
+- Every third-party GitHub Action is pinned to a commit SHA; updates are made by hand, and
+  Dependabot alerts report known vulnerabilities; zizmor checks the workflows; OpenSSF Scorecard reports on the repository.
 - Checkouts keep no credentials. Release builds attach to a draft that a person reviews and
   publishes; tools downloaded while packaging are pinned and checksum-verified (`docs/releasing.md`).
 
